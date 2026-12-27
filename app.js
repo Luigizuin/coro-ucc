@@ -283,7 +283,7 @@ async function verObra(slug) {
       if (comparar) mostrarPdf($('#pdf-lado'), o);
       const r = rep = new Reproductor($('#partitura'));
       try {
-        const voces = await r.cargar(await urlDe(o.partitura.archivo, 'application/xml'));
+        const voces = await r.cargar(await urlDe(o.partitura.archivo, 'application/xml'), o.partitura.cantada?.voces);
         if (rep === r && r.vivo) quitarDock = armarDock(r, voces, o, panel);
       } catch (err) {
         $('#partitura').innerHTML = `<div class="cargando quieto">${esc(err.message)}</div>`;
@@ -299,7 +299,7 @@ async function verObra(slug) {
   $('#midi')?.addEventListener('click', () => {
     if (!rep?.voces.length) return toast('Abrí la partitura para bajar su MIDI.');
     const v = rep.voces.find((x) => x.id === rep.seleccion);
-    descargar(rep.midi(v?.id), `${nombreArchivo(o.titulo)}${v ? '-' + nombreArchivo(v.nombre) : ''}.mid`);
+    descargar(rep.midi(v?.id, rep.linea), `${nombreArchivo(o.titulo)}${v ? '-' + nombreArchivo(v.nombre) + (rep.linea ? '-' + rep.linea : '') : ''}.mid`);
   });
   if (pestanas.length) mostrar(pestanas[0]);
   else panel.innerHTML = '<div class="vacio"><h2>Esta obra todavía no tiene archivos</h2><p>Cuando se suba su PDF o se sumen sus pistas, aparecen acá.</p></div>';
@@ -329,7 +329,7 @@ function armarDock(rep, voces, o, donde) {
     <div class="canales">${voces.map((v, i) => `<div class="canal" data-canal="${esc(v.id)}" style="--c-voz:${v.color}">
       <input class="fader" type="range" min="0" max="100" value="100" data-fader="${esc(v.id)}" aria-label="Volumen de ${esc(v.nombre)}" title="Volumen de ${esc(v.nombre)}">
       <span class="nom"><i></i>${esc(v.nombre)}</span>
-      <span class="botones"><button class="mini" data-solo="${esc(v.id)}" aria-pressed="false" aria-label="Escuchar solo ${esc(v.nombre)}" title="Escuchar solo ${esc(v.nombre)}${i < 9 ? ` (tecla ${i + 1})` : ''}">${ic.solo}</button><button class="mini mute" data-mute="${esc(v.id)}" aria-pressed="false" aria-label="Silenciar ${esc(v.nombre)}" title="Silenciar ${esc(v.nombre)}">${ic.mute}</button></span>
+      <span class="botones"><button class="mini" data-solo="${esc(v.id)}" aria-pressed="false" aria-label="Escuchar solo ${esc(v.nombre)}" title="Escuchar solo ${esc(v.nombre)}${i < 9 ? ` (tecla ${i + 1})` : ''}">${ic.solo}</button>${v.divisi ? [1, 2].map((l) => `<button class="mini linea" data-solo="${esc(v.id)}" data-linea="${l}" aria-pressed="false" aria-label="Escuchar solo ${esc(v.nombre)} ${l}" title="Escuchar solo ${esc(v.nombre)} ${l}, la nota de ${l === 1 ? 'arriba' : 'abajo'} (se divide en ${v.divisi})">${l}</button>`).join('') : ''}<button class="mini mute" data-mute="${esc(v.id)}" aria-pressed="false" aria-label="Silenciar ${esc(v.nombre)}" title="Silenciar ${esc(v.nombre)}">${ic.mute}</button></span>
     </div>`).join('')}</div>
     <div class="ajustes">
       <span class="rot">Velocidad</span>
@@ -356,19 +356,20 @@ function armarDock(rep, voces, o, donde) {
   };
   rep.alTerminar = pintarPlay;
   const pintarMezcla = () => {
-    $$('[data-solo]', dock).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.solo === rep.seleccion)));
+    $$('[data-solo]', dock).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.solo === rep.seleccion && (+b.dataset.linea || null) === rep.linea)));
     $$('[data-mute]', dock).forEach((b) => b.setAttribute('aria-pressed', String(!!a.voces.get(b.dataset.mute)?.mute)));
     $$('#mapa g[data-voz]', dock).forEach((g) => g.classList.toggle('fuera', !rep.seOye(g.dataset.voz)));
+    $$('#mapa g[data-voz]', dock).forEach((g) => { g.dataset.aislada = (g.dataset.voz === rep.seleccion && rep.linea) || ''; });
     $$('[data-canal]', dock).forEach((c) => c.classList.toggle('fuera', !rep.seOye(c.dataset.canal))); // las voces que no suenan se oscurecen
     const v = voces.find((x) => x.id === rep.seleccion);
-    const t = $('#midiTxt'); if (t) t.textContent = v ? `Bajar MIDI de ${v.nombre}` : 'Bajar MIDI de todas';
+    const t = $('#midiTxt'); if (t) t.textContent = v ? `Bajar MIDI de ${v.nombre}${rep.linea ? ` ${rep.linea}` : ''}` : 'Bajar MIDI de todas';
   };
-  const elegir = (id) => { rep.elegirVoz(id === rep.seleccion ? null : id); pintarMezcla(); };
+  const elegir = (id, linea = null) => { const igual = id === rep.seleccion && linea === rep.linea; rep.elegirVoz(igual ? null : id, igual ? null : linea); pintarMezcla(); };
   play.addEventListener('click', tocarOPausar);
   $('#inicio', dock).addEventListener('click', () => { a.ir(0); pintarPlay(); });
   dock.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.solo) elegir(b.dataset.solo);
+    if (b.dataset.solo) elegir(b.dataset.solo, +b.dataset.linea || null);
     else if (b.dataset.mute) { rep.silenciar(b.dataset.mute, !a.voces.get(b.dataset.mute)?.mute); pintarMezcla(); }
     else if (b.dataset.vel) {
       a.velocidad(+b.dataset.vel / 100);
@@ -432,7 +433,7 @@ function mapaSvg(rep, voces, dur) {
     const rects = propias.map((x) => {
       const px = (x.ms / dur) * W, w = Math.max((x.durMs / dur) * W - .8, 1.6);
       const y = top + (hi === lo ? (H - alto1) / 2 : (1 - (x.nota - lo) / (hi - lo)) * (H - alto1));
-      return `<rect x="${px.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${alto1}"/>`;
+      return `<rect x="${px.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${alto1}"${x.linea ? ` data-l="${x.linea}"` : ''}/>`;
     }).join('');
     return `<g data-voz="${esc(v.id)}" style="--c-lcd:${v.lcd};--c-luz:${v.luz}">${rects}</g>`;
   }).join('');

@@ -180,6 +180,7 @@ main { padding: 0 0 48px; }
 #partitura g.note { cursor: pointer; }
 #partitura g.layer, #partitura g.slur, #partitura g.tie, #partitura g.phrase { transition: opacity .25s ease-out; }
 #partitura g.apagada { opacity: .16; }
+#partitura g.apagada g.apagada { opacity: 1; }
 #partitura g.note.sonando, #partitura g.note.sonando * { fill: var(--vc, var(--senal)) !important; stroke: var(--vc, var(--senal)) !important; }
 .lado-a-lado { display: grid; gap: 14px; }
 .lado-a-lado.comparar { grid-template-columns: 1fr 1fr; }
@@ -233,6 +234,9 @@ main { padding: 0 0 48px; }
 .mapa .base { opacity: .7; }
 .mapa .encendida g[data-voz] { fill: var(--c-luz); filter: drop-shadow(0 0 1.5px var(--c-luz)); }
 .mapa g.fuera { opacity: .3; }
+/* divisi: al aislar una línea se apaga la otra */
+.mapa rect { transition: opacity .2s; }
+.mapa g[data-aislada="1"] [data-l="2"], .mapa g[data-aislada="2"] [data-l="1"] { opacity: .15; }
 /* voces, velocidad y volumen: a la izquierda de la pantalla, con su rótulo arriba */
 .mezcla { grid-area: mezcla; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .titulo-mezcla { font: 500 11px/1 var(--mono); color: var(--texto-2); text-transform: uppercase; letter-spacing: .06em; padding-left: 4px; }
@@ -250,6 +254,7 @@ main { padding: 0 0 48px; }
 .canal .nom i { width: 7px; height: 7px; border-radius: 50%; background: var(--c-voz); flex: none; }
 .canal .botones { display: flex; gap: 4px; }
 .mini { width: 34px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: var(--tecla); box-shadow: var(--sombra-tecla); color: var(--texto-2); display: grid; place-items: center; }
+.mini.linea { width: 26px; font: 600 12.5px/1 var(--mono); }
 .mini svg { width: 16px; height: 16px; }
 .mini:hover { color: var(--texto); background: var(--tecla-hover); }
 .mini[aria-pressed="true"] { background: var(--senal); color: var(--sobre-senal); box-shadow: 0 1px 2px oklch(0 0 0 / .25) inset; }
@@ -306,10 +311,26 @@ dialog.paleta::backdrop { background: oklch(0 0 0 / .35); }
   .fader { display: none; }
   .canal { flex: 1 0 auto; grid-template-columns: auto auto; grid-template-rows: auto; justify-content: center; gap: 10px; padding: 5px 8px; }
 }
+/* con divisi hay dos botones más por voz: más juntos, y si no entran, dos filas de dos sin fader */
+.canal:has(.linea) .botones { gap: 3px; }
+@media (min-width: 1181px) { .canal .mini.linea { width: 23px; } .canal:has(.linea) .mini:not(.linea) { width: 32px; } }
+@media (min-width: 1181px) and (max-width: 1439px) {
+  .canales:has(.linea) { display: grid; grid-template-columns: repeat(2, auto); }
+  .canales:has(.linea) .fader { display: none; }
+  .canales:has(.linea) .canal { grid-template-columns: auto auto; grid-template-rows: auto; gap: 10px; padding: 4px 8px; }
+}
+@media (max-width: 1180px) {
+  /* con divisi los canales son más anchos (botones 1 y 2): dos filas de dos */
+  .canales:has(.linea) { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .mezcla-fila:has(.linea) { flex-direction: column; gap: 6px; }
+  .mezcla-fila:has(.linea) .ajustes { grid-template-columns: auto auto auto auto; justify-content: space-between; }
+}
 @media (max-width: 1000px) {
   .fila-cuerpo { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
+  .canales:has(.linea) { display: flex; }
+  .mezcla-fila:has(.linea) .ajustes { grid-template-columns: 1fr; justify-content: stretch; }
   :root { --lado: 14px; }
   .cab { padding: 8px var(--lado); gap: 6px; }
   .cab .atras { width: 38px; padding: 0; }
@@ -352,6 +373,8 @@ dialog.paleta::backdrop { background: oklch(0 0 0 / .35); }
   .canal .nom { min-width: 0; font-size: 12.5px; }
   .canal .botones { gap: 3px; }
   .mini { width: 32px; height: 30px; }
+  .canal .botones { flex-wrap: wrap; justify-content: center; }
+  .mini.linea { width: 32px; }
   .ajustes { grid-template-columns: 1fr; }
   .ajustes .rot { display: none; }
   .ajustes .tecla { flex: 1; height: 30px; }

@@ -3,6 +3,7 @@
 // Basado en la prueba Co1 (pruebas/reproductor/verovio.html).
 import { MotorAudio } from './motor-audio.js';
 import { escribirMidi } from './midi.js';
+import { repartirDivisi, tramosDivisi } from './divisi.js';
 
 // Un tono por voz (rueda de color OKLCH): soprano rojo, contralto ocre, tenor verde, bajo azul y, si hay más, violeta, turquesa, naranja, índigo.
 export const TONOS = [0, 75, 150, 245, 320, 195, 40, 280];
@@ -41,6 +42,7 @@ export class Reproductor {
     this.arcos = {};          // id de ligadura o arco en el dibujo → voz
     this.encendidas = new Set();
     this.seleccion = null;    // voz que se escucha sola (null = todas)
+    this.linea = null;        // y, si esa voz tiene divisi, la línea que se aísla (1 = arriba, 2 = abajo, null = las dos)
     this.compases = 0;        // cantidad de compases (para la pantalla del reproductor)
     this.tempo = null;        // negras por minuto, si la partitura lo dice
     this.vivo = true;
@@ -56,14 +58,15 @@ export class Reproductor {
     window.addEventListener('resize', this._resize);
   }
 
-  async cargar(url) {
+  // cantada: los audios con letra de la obra (si una voz los tiene sin divisi, no se le ofrecen líneas aparte)
+  async cargar(url, cantada = null) {
     this.tk = await cargarVerovio();
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('No se encontró la partitura digital.');
     const ok = /\.mxl$/i.test(url) ? this.tk.loadZipDataBuffer(await resp.arrayBuffer()) : this.tk.loadData(await resp.text());
     if (!ok) throw new Error('El motor no pudo leer la partitura.');
     this.tk.setOptions({ header: 'none', footer: 'none' });
-    const { voces, vozDeNota } = this._leerVoces();
+    const { voces, vozDeNota, capaDeNota } = this._leerVoces();
     this.voces = voces;
     const notas = [];
     this.inicios = []; // { ms, n }: cuándo empieza cada compás (para mostrar el compás aunque haya silencio)
@@ -77,9 +80,19 @@ export class Reproductor {
         const id = base(idVuelta);
         const m = this.tk.getMIDIValuesForElement(idVuelta);
         if (!m || !vozDeNota[id]) continue;
-        notas.push({ id, ms: m.time, durMs: m.duration, nota: m.pitch, vel: 80, voz: vozDeNota[id], compas: this.compasDe[id] || 0 });
+        notas.push({ id, ms: m.time, durMs: m.duration, nota: m.pitch, vel: 80, voz: vozDeNota[id], compas: this.compasDe[id] || 0, clave: idVuelta, capa: capaDeNota[id] });
       }
     }
+    for (const v of voces) {
+      if (cantada?.[v.id] && !cantada[v.id].divisi) continue;
+      const propias = notas.filter((n) => n.voz === v.id);
+      const calla = new Set(Object.entries(this.silencios).filter(([c]) => c !== v.id && this.destino[c] === v.id).flatMap(([, s]) => [...s]));
+      const reparto = repartirDivisi(propias.map((n) => ({ id: n.clave, ms: n.ms, dur: n.durMs, midi: n.nota, capa: n.capa, compas: n.compas })), v.id, calla);
+      if (!reparto.size) continue;
+      for (const n of propias) n.linea = reparto.get(n.clave);
+      v.divisi = tramosDivisi(propias.filter((n) => n.linea).map((n) => n.compas));
+    }
+    this.lineaDe = Object.fromEntries(notas.filter((n) => n.linea).map((n) => [n.id, n]));
     this.notas = notas;
     this.audio.cargarNotas(notas, voces);
     this.dibujar();
@@ -138,6 +151,7 @@ export class Reproductor {
       }
       if (this.tempo) break;
     }
+    this.silencios = {}; // capa → compases donde tiene silencios escritos
     const cuenta = {}; const capasDeNota = {}; const capasPorId = {}; const capaDeElem = {};
     for (const layer of mei.getElementsByTagName('layer')) {
       let el = layer, staff = null;
@@ -146,6 +160,9 @@ export class Reproductor {
       const clave = `${staff}-${layer.getAttribute('n') || '1'}`;
       capasPorId[layer.getAttribute('xml:id')] = clave;
       for (const el of layer.getElementsByTagName('*')) { const id = el.getAttribute('xml:id'); if (id) capaDeElem[id] = clave; }
+      if (layer.getElementsByTagName('rest').length || layer.getElementsByTagName('mRest').length) {
+        (this.silencios[clave] ||= new Set()).add(this.numeroDe[layer.closest('measure')?.getAttribute('xml:id')]);
+      }
       for (const nota of layer.getElementsByTagName('note')) {
         capasDeNota[nota.getAttribute('xml:id')] = clave;
         cuenta[clave] = (cuenta[clave] || 0) + 1;
@@ -159,7 +176,7 @@ export class Reproductor {
     for (const s of Object.keys(porStaff).sort((a, b) => a - b)) {
       const capas = porStaff[s].sort((a, b) => a.split('-')[1] - b.split('-')[1]);
       const total = capas.reduce((t, c) => t + cuenta[c], 0);
-      const propias = capas.filter((c, i) => i === 0 || cuenta[c] / total > 0.15);
+      const propias = capas.filter((c, i) => i === 0 || cuenta[c] / total > 0.35);
       for (const c of capas) destino[c] = propias.includes(c) ? c : propias[0];
       propias.forEach((c, i) => {
         const base = nombres[s] || `Voz ${s}`;
@@ -168,19 +185,22 @@ export class Reproductor {
       });
     }
     voces.forEach((v, i) => Object.assign(v, colorVoz(TONOS[i % TONOS.length])));
+    this.destino = destino;
     const vozDeNota = {};
     for (const [id, c] of Object.entries(capasDeNota)) vozDeNota[id] = destino[c];
     this.capas = {};
     for (const [id, c] of Object.entries(capasPorId)) this.capas[id] = destino[c] || c;
     // cada arco es de la voz de la nota (o acorde) donde empieza
-    this.arcos = {};
+    this.arcos = {}; this.notaDeArco = {};
     for (const tipo of ['slur', 'tie', 'phrase']) {
       for (const arco of mei.getElementsByTagName(tipo)) {
-        const c = capaDeElem[(arco.getAttribute('startid') || '').replace(/^#/, '')];
+        const ini = (arco.getAttribute('startid') || '').replace(/^#/, '');
+        this.notaDeArco[arco.getAttribute('xml:id')] = ini;
+        const c = capaDeElem[ini];
         if (c) this.arcos[arco.getAttribute('xml:id')] = destino[c] || c;
       }
     }
-    return { voces, vozDeNota };
+    return { voces, vozDeNota, capaDeNota: capasDeNota };
   }
 
   // Una voz que no se oye (silenciada, en volumen cero o tapada por un "solo") queda atenuada en la partitura.
@@ -193,13 +213,19 @@ export class Reproductor {
         if (el) el.classList.toggle('apagada', !this.seOye(voz));
       }
     }
+    // línea de un divisi que no suena porque se aisló la otra: se atenúan sus notas y sus ligaduras, no la capa entera
+    const callada = (n) => !!n && this.seOye(n.voz) && !this.audio.suenaLinea(n);
+    for (const n of Object.values(this.lineaDe || {})) document.getElementById(n.id)?.classList.toggle('apagada', callada(n));
+    for (const [id, ini] of Object.entries(this.notaDeArco)) if (callada(this.lineaDe?.[ini])) document.getElementById(id)?.classList.add('apagada');
     for (const nid of this.encendidas) document.getElementById(nid)?.classList.remove('sonando');
     this.encendidas = new Set();
   }
 
-  // Escuchar solo una voz (null = todas).
-  elegirVoz(id) {
-    this.seleccion = id;
+  // Escuchar solo una voz (null = todas) o una sola línea de su divisi.
+  elegirVoz(id, linea = null) {
+    if (this.seleccion && this.seleccion !== id) this.audio.aislarLinea(this.seleccion, null);
+    this.seleccion = id; this.linea = id ? linea : null;
+    if (id) this.audio.aislarLinea(id, linea);
     this.audio.soloUna(id);
     this._marcarApagadas();
   }
@@ -214,7 +240,7 @@ export class Reproductor {
       const ahora = new Set();
       if (this.audio.sonando() || t > 0) {
         for (const n of this.notas) {
-          if (t >= n.ms && t < n.ms + n.durMs && this.seOye(n.voz)) ahora.add(n.id);
+          if (t >= n.ms && t < n.ms + n.durMs && this.seOye(n.voz) && this.audio.suenaLinea(n)) ahora.add(n.id);
         }
       }
       let nueva = null;
@@ -249,11 +275,11 @@ export class Reproductor {
   }
 
   // MIDI de una voz (o de todas). Tempo fijo de 120 por minuto: 1 ms = 0,96 ticks (480 ticks por negra).
-  midi(idVoz) {
+  midi(idVoz, linea = null) {
     const voces = idVoz ? this.voces.filter((v) => v.id === idVoz) : this.voces;
     const pistas = voces.map((v, i) => ({
       nombre: v.nombre, canal: i % 16 === 9 ? 10 : i % 16, programa: 52,
-      notas: this.notas.filter((n) => n.voz === v.id).map((n) => ({ tick: n.ms * 0.96, dur: n.durMs * 0.96, nota: n.nota, vel: n.vel })),
+      notas: this.notas.filter((n) => n.voz === v.id && (!linea || !n.linea || n.linea === linea)).map((n) => ({ tick: n.ms * 0.96, dur: n.durMs * 0.96, nota: n.nota, vel: n.vel })),
     }));
     return escribirMidi(pistas);
   }
